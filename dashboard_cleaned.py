@@ -24,15 +24,16 @@ C = {"bg":"#0F1117","card":"#1A1D27","border":"#2A2D3E",
      "text":"#E8EAF0","muted":"#8B8FA8","upload":"#1E2535"}
 
 PL = dict(paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
-          font=dict(color=C["text"], family="Segoe UI, sans-serif"),
+          font=dict(color=C["text"], family="Inter, sans-serif"),
           margin=dict(l=30,r=20,t=40,b=30),
           legend=dict(bgcolor="rgba(0,0,0,0)", font=dict(size=11)),
           xaxis=dict(gridcolor=C["border"], zerolinecolor=C["border"]),
           yaxis=dict(gridcolor=C["border"], zerolinecolor=C["border"]))
 
 CARD = {"background":C["card"],"border":f"1px solid {C['border']}",
-        "borderRadius":"12px","padding":"20px","marginBottom":"16px"}
-KPI  = {**CARD,"textAlign":"center","flex":"1","minWidth":"130px","marginBottom":"0"}
+        "borderRadius":"12px","padding":"20px","marginBottom":"16px",
+        "boxShadow":"0 1px 3px rgba(0,0,0,0.4), 0 1px 2px rgba(0,0,0,0.3)"}
+KPI  = {**CARD,"textAlign":"left","flex":"1","minWidth":"150px","marginBottom":"0"}
 
 BATCH_COLS = ["Date Range","Factory","Universal_Parameter'26","Parameter",
               "Line","Machine","SKU Name","#Batch","Dosing Accuracy %",
@@ -513,13 +514,109 @@ def fig_cp_vs_cpk(batch, f, w):
 app = dash.Dash(__name__, title="Quality Dashboard")
 server = app.server
 
+app.index_string = """
+<!DOCTYPE html>
+<html>
+    <head>
+        {%metas%}
+        <title>{%title%}</title>
+        {%favicon%}
+        {%css%}
+        <link rel="preconnect" href="https://fonts.googleapis.com">
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
+        <style>
+            * { box-sizing: border-box; }
+            html, body {
+                background: #0F1117 !important;
+                font-family: 'Inter', -apple-system, sans-serif !important;
+            }
+            ::-webkit-scrollbar { width: 10px; height: 10px; }
+            ::-webkit-scrollbar-track { background: #0F1117; }
+            ::-webkit-scrollbar-thumb { background: #2A2D3E; border-radius: 6px; }
+            ::-webkit-scrollbar-thumb:hover { background: #3a3e54; }
+
+            /* Dropdowns — dark theme */
+            .Select-control, .Select-menu-outer, .Select-value, .Select-input,
+            div[class*="-control"], div[class*="-menu"], div[class*="-singleValue"],
+            div[class*="-placeholder"], div[class*="-input"] {
+                background-color: #1E2535 !important;
+                color: #E8EAF0 !important;
+                border-color: #2A2D3E !important;
+            }
+            div[class*="-control"] {
+                border-radius: 8px !important;
+                border-width: 1.5px !important;
+                min-height: 40px !important;
+                transition: border-color 0.15s ease;
+            }
+            div[class*="-control"]:hover { border-color: #4F8EF7 !important; }
+            div[class*="-menu"] {
+                background-color: #1E2535 !important;
+                border: 1px solid #2A2D3E !important;
+                border-radius: 8px !important;
+                overflow: hidden;
+            }
+            div[class*="-option"] { background-color: #1E2535 !important; color: #E8EAF0 !important; }
+            div[class*="-option"]:hover,
+            div[id*="react-select"][class*="is-focused"],
+            div[class*="-option"][class*="is-focused"] {
+                background-color: #2A3550 !important;
+            }
+            div[class*="-multiValue"] {
+                background-color: #2A3550 !important;
+                border-radius: 6px !important;
+            }
+            div[class*="-multiValue"] > div { color: #E8EAF0 !important; }
+            svg[class*="-indicator"], div[class*="-indicatorSeparator"] {
+                color: #6B7180 !important; background-color: #2A2D3E !important;
+            }
+
+            /* Tabs hover */
+            .tab:hover { filter: brightness(1.15); transition: filter 0.15s ease; }
+
+            /* Upload box hover */
+            #upload-data:hover { border-color: #00D4AA !important; background: #232a3d !important; }
+            #upload-data { transition: all 0.2s ease; }
+
+            /* Cards subtle elevation */
+            .quality-card {
+                box-shadow: 0 1px 3px rgba(0,0,0,0.4), 0 1px 2px rgba(0,0,0,0.3);
+                transition: box-shadow 0.2s ease;
+            }
+
+            /* DataTable polish */
+            .dash-spreadsheet-container .dash-spreadsheet-inner table {
+                border-radius: 8px;
+                overflow: hidden;
+            }
+            input::placeholder { color: #6B7180 !important; }
+
+            /* Radio items focus ring */
+            input[type="radio"] { accent-color: #00D4AA; width: 16px; height: 16px; }
+        </style>
+    </head>
+    <body>
+        {%app_entry%}
+        <footer>
+            {%config%}
+            {%scripts%}
+            {%renderer%}
+        </footer>
+    </body>
+</html>
+"""
+
 def kpi(title, val, unit="", color=None):
+    c = color or C["a2"]
     return html.Div([
-        html.P(title, style={"color":C["muted"],"fontSize":"12px","margin":"0 0 6px 0",
-                              "textTransform":"uppercase","letterSpacing":"1px"}),
-        html.H2(f"{val}{unit}", style={"color":color or C["a2"],"margin":0,
-                                        "fontSize":"26px","fontWeight":700}),
-    ], style=KPI)
+        html.Div(style={"height":"3px","width":"32px","background":c,
+                         "borderRadius":"3px","marginBottom":"10px"}),
+        html.P(title, style={"color":C["muted"],"fontSize":"11px","margin":"0 0 6px 0",
+                              "textTransform":"uppercase","letterSpacing":"1.2px","fontWeight":600}),
+        html.H2(f"{val}{unit}", style={"color":c,"margin":0,"fontSize":"28px","fontWeight":800,
+                                        "fontFamily":"'JetBrains Mono', monospace","letterSpacing":"-0.5px"}),
+    ], className="quality-card", style=KPI)
 
 def detail_table(tid, col_id):
     return html.Div(id=f"{tid}-panel", style={**CARD,"display":"none"}, children=[
@@ -540,17 +637,33 @@ def detail_table(tid, col_id):
 
 # ── LAYOUT ────────────────────────────────────────────────────────────────────
 app.layout = html.Div(
-    style={"background":C["bg"],"minHeight":"100vh","fontFamily":"Segoe UI, sans-serif",
+    style={"background":C["bg"],"minHeight":"100vh","fontFamily":"'Inter', sans-serif",
            "color":C["text"],"padding":"24px"},
     children=[
 
     # ── HEADER ────────────────────────────────────────────────────────────────
     html.Div([
-        html.H1("⚙️ Manufacturing Quality Dashboard",
-                style={"margin":0,"fontSize":"22px","fontWeight":700}),
-        html.P("PC Business Group · Upload any month's Excel file to begin",
-               style={"color":C["muted"],"margin":"4px 0 0 0","fontSize":"13px"}),
-    ], style={**CARD,"marginBottom":"16px"}),
+        html.Div(style={
+            "width":"4px","background":f"linear-gradient(180deg, {C['a1']}, {C['a2']})",
+            "borderRadius":"4px","marginRight":"16px","flexShrink":0,
+        }),
+        html.Div([
+            html.Div([
+                html.Span("⚙️", style={"fontSize":"24px","marginRight":"10px"}),
+                html.H1("Manufacturing Quality Dashboard",
+                        style={"margin":0,"fontSize":"21px","fontWeight":800,
+                               "letterSpacing":"-0.3px","display":"inline","verticalAlign":"middle"}),
+            ]),
+            html.P("PC Business Group  ·  Process Capability Analytics  ·  Upload any month's Excel file to begin",
+                   style={"color":C["muted"],"margin":"6px 0 0 0","fontSize":"12.5px",
+                          "letterSpacing":"0.2px"}),
+        ], style={"flex":1}),
+        html.Div("v1.0", style={
+            "fontFamily":"'JetBrains Mono', monospace","fontSize":"11px",
+            "color":C["muted"],"background":C["upload"],"padding":"4px 10px",
+            "borderRadius":"6px","border":f"1px solid {C['border']}","alignSelf":"flex-start",
+        }),
+    ], className="quality-card", style={**CARD,"marginBottom":"16px","display":"flex","alignItems":"center"}),
 
     # ── FILE UPLOAD ───────────────────────────────────────────────────────────
     html.Div([
