@@ -583,8 +583,9 @@ app.layout = html.Div(
                 ],
                 value="clean",
                 inline=False,
-                style={"color":C["text"],"fontSize":"13px"},
-                labelStyle={"display":"block","marginBottom":"6px","cursor":"pointer"},
+                style={"fontSize":"13px"},
+                labelStyle={"display":"block","marginBottom":"6px","cursor":"pointer",
+                            "color":C["text"]},
             ),
         ], style={
             "marginTop":"14px","padding":"14px 16px",
