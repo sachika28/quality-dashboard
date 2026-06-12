@@ -572,6 +572,19 @@ app.layout = html.Div(
             },
             multiple=False,
         ),
+        html.Div([
+            dcc.RadioItems(
+                id="clean-toggle",
+                options=[
+                    {"label":"  Auto-clean this file (recommended for raw/uncleaned data)","value":"clean"},
+                    {"label":"  Skip cleaning — file is already cleaned","value":"raw"},
+                ],
+                value="clean",
+                inline=False,
+                style={"color":C["text"],"fontSize":"13px","marginTop":"10px"},
+                labelStyle={"display":"block","marginBottom":"4px","cursor":"pointer"},
+            ),
+        ]),
         html.Div(id="upload-status",
                  style={"marginTop":"10px","fontSize":"13px","textAlign":"center"}),
         html.Div(id="cleaning-summary", style={"marginTop":"12px"}),
@@ -787,10 +800,11 @@ def clean_week_selection(values):
     Output("week-filter",     "options"),
     Output("week-filter",     "value"),
     Input("upload-data",      "contents"),
+    Input("clean-toggle",     "value"),
     State("upload-data",      "filename"),
     prevent_initial_call=True,
 )
-def handle_upload(contents, filename):
+def handle_upload(contents, clean_mode, filename):
     if contents is None:
         return None, None, None, "", None, [], ["All"], [], ["All"]
 
@@ -803,9 +817,17 @@ def handle_upload(contents, filename):
     batch_raw, weeks = prep_batch(df_batch)
     proc_raw          = prep_proc(df_proc, weeks)
 
-    # Step 2 — auto-clean (duplicates, missing, outliers — same rules as clean_data.py)
-    batch, b_stats = clean_batch_data(batch_raw)
-    proc,  p_stats = clean_proc_data(proc_raw)
+    if clean_mode == "clean":
+        # Step 2 — auto-clean (duplicates, missing, outliers — same rules as clean_data.py)
+        batch, b_stats = clean_batch_data(batch_raw)
+        proc,  p_stats = clean_proc_data(proc_raw)
+    else:
+        batch, proc = batch_raw, proc_raw
+        b_stats = {"initial": len(batch), "final": len(batch),
+                   "missing_removed":0,"duplicates_removed":0,
+                   "cpk_outliers_removed":0,"dosing_outliers_removed":0}
+        p_stats = {"initial": len(proc), "final": len(proc),
+                   "missing_removed":0,"duplicates_removed":0,"cpk_outliers_removed":0}
 
     # Re-detect weeks in case any week got fully removed during cleaning
     weeks = [w for w in weeks if w in batch["Week"].dropna().unique().tolist()
@@ -832,25 +854,33 @@ def handle_upload(contents, filename):
                      style={"color":C["muted"],"fontSize":"12px","marginTop":"2px"}),
         ], style={"flex":1})
 
-    b_removed = (f"Removed: {b_stats['missing_removed']} missing-data rows · "
-                 f"{b_stats['duplicates_removed']} duplicates · "
-                 f"{b_stats['cpk_outliers_removed']} Cpk outliers · "
-                 f"{b_stats['dosing_outliers_removed']} dosing-accuracy outliers")
-    p_removed = (f"Removed: {p_stats['missing_removed']} missing-data rows · "
-                 f"{p_stats['duplicates_removed']} duplicates · "
-                 f"{p_stats['cpk_outliers_removed']} Cpk outliers")
-
-    summary = html.Div([
-        html.H3("🧹 Auto-Cleaning Summary",
-                style={"margin":"0 0 10px 0","fontSize":"14px","color":C["a2"]}),
-        html.Div([
-            stat_row("Batch sheet:",   b_stats["initial"], b_stats["final"], b_removed),
-            stat_row("Process sheet:", p_stats["initial"], p_stats["final"], p_removed),
-        ], style={"display":"flex","gap":"24px","flexWrap":"wrap"}),
-        html.P("Outliers are detected automatically using the IQR method (3×IQR) — "
-               "the same logic applied to the original May dataset, recalculated fresh for this file.",
-               style={"color":C["muted"],"fontSize":"11px","margin":"10px 0 0 0"}),
-    ], style={**CARD,"background":"#1a2a1a","border":f"1px solid {C['a2']}","marginBottom":0})
+    if clean_mode == "clean":
+        b_removed = (f"Removed: {b_stats['missing_removed']} missing-data rows · "
+                     f"{b_stats['duplicates_removed']} duplicates · "
+                     f"{b_stats['cpk_outliers_removed']} Cpk outliers · "
+                     f"{b_stats['dosing_outliers_removed']} dosing-accuracy outliers")
+        p_removed = (f"Removed: {p_stats['missing_removed']} missing-data rows · "
+                     f"{p_stats['duplicates_removed']} duplicates · "
+                     f"{p_stats['cpk_outliers_removed']} Cpk outliers")
+        summary = html.Div([
+            html.H3("🧹 Auto-Cleaning Summary",
+                    style={"margin":"0 0 10px 0","fontSize":"14px","color":C["a2"]}),
+            html.Div([
+                stat_row("Batch sheet:",   b_stats["initial"], b_stats["final"], b_removed),
+                stat_row("Process sheet:", p_stats["initial"], p_stats["final"], p_removed),
+            ], style={"display":"flex","gap":"24px","flexWrap":"wrap"}),
+            html.P("Outliers are detected automatically using the IQR method (3×IQR), "
+                   "recalculated fresh for this file.",
+                   style={"color":C["muted"],"fontSize":"11px","margin":"10px 0 0 0"}),
+        ], style={**CARD,"background":"#1a2a1a","border":f"1px solid {C['a2']}","marginBottom":0})
+    else:
+        summary = html.Div([
+            html.H3("ℹ️ Cleaning Skipped",
+                    style={"margin":"0 0 6px 0","fontSize":"14px","color":C["a4"]}),
+            html.P(f"Using file as-is: {b_stats['final']} batch rows, {p_stats['final']} process rows. "
+                   "No duplicate/outlier/missing-data filtering applied.",
+                   style={"color":C["muted"],"fontSize":"12px","margin":0}),
+        ], style={**CARD,"background":"#2a2210","border":f"1px solid {C['a4']}","marginBottom":0})
 
     return (batch.to_json(date_format="iso", orient="split"),
             proc.to_json(date_format="iso",  orient="split"),
