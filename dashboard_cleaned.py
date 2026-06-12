@@ -86,8 +86,15 @@ def prep_batch(df_batch):
         if col in b.columns:
             b[col] = pd.to_numeric(b[col], errors="coerce")
 
-    # Auto-detect weeks from data
-    weeks = sorted(b["Date Range"].dropna().unique().tolist())
+    # Auto-detect weeks from data, sorted chronologically (not alphabetically)
+    raw_weeks = b["Date Range"].dropna().unique().tolist()
+    def _week_start(w):
+        try:
+            start = str(w).split("-")[0].strip()
+            return pd.to_datetime(start, format="%d %b %y", errors="coerce")
+        except Exception:
+            return pd.NaT
+    weeks = sorted(raw_weeks, key=lambda w: (_week_start(w) is pd.NaT, _week_start(w)))
     b["Week"] = pd.Categorical(b["Date Range"], categories=weeks, ordered=True)
     return b, weeks
 
@@ -101,6 +108,79 @@ def prep_proc(df_proc, weeks):
             p[col] = pd.to_numeric(p[col], errors="coerce")
     p["Week"] = pd.Categorical(p["Date Range"], categories=weeks, ordered=True)
     return p
+
+
+def clean_batch_data(b):
+    """Apply same cleaning rules as clean_data.py: missing key metrics,
+    duplicates, and outliers (3xIQR) on Avg Cpk & Dosing Accuracy %."""
+    stats = {"initial": len(b)}
+
+    # 1. Drop rows where ALL quality metrics are missing
+    key_cols = [c for c in ["Avg Cp","Avg Cpk","Avg Pp","Avg Ppk"] if c in b.columns]
+    before = len(b)
+    if key_cols:
+        b = b.dropna(subset=key_cols, how="all")
+    stats["missing_removed"] = before - len(b)
+
+    # 2. Duplicates
+    dup_cols = [c for c in ["Date Range","Factory","Parameter","Machine","SKU Name"] if c in b.columns]
+    before = len(b)
+    if dup_cols:
+        b = b.drop_duplicates(subset=dup_cols, keep="first")
+    stats["duplicates_removed"] = before - len(b)
+
+    # 3. Outliers on Avg Cpk (lower-fence, 3xIQR)
+    stats["cpk_outliers_removed"] = 0
+    if "Avg Cpk" in b.columns and b["Avg Cpk"].notna().sum() > 0:
+        Q1, Q3 = b["Avg Cpk"].quantile([0.25, 0.75])
+        IQR = Q3 - Q1
+        lo = Q1 - 3 * IQR
+        before = len(b)
+        b = b[(b["Avg Cpk"] >= lo) | b["Avg Cpk"].isna()]
+        stats["cpk_outliers_removed"] = before - len(b)
+
+    # 4. Outliers on Dosing Accuracy % (both fences, 3xIQR)
+    stats["dosing_outliers_removed"] = 0
+    if "Dosing Accuracy %" in b.columns and b["Dosing Accuracy %"].notna().sum() > 0:
+        Q1d, Q3d = b["Dosing Accuracy %"].quantile([0.25, 0.75])
+        IQRd = Q3d - Q1d
+        lod, hid = Q1d - 3*IQRd, Q3d + 3*IQRd
+        before = len(b)
+        b = b[((b["Dosing Accuracy %"] >= lod) & (b["Dosing Accuracy %"] <= hid))
+              | b["Dosing Accuracy %"].isna()]
+        stats["dosing_outliers_removed"] = before - len(b)
+
+    stats["final"] = len(b)
+    return b, stats
+
+
+def clean_proc_data(p):
+    """Same cleaning rules applied to Process sheet."""
+    stats = {"initial": len(p)}
+
+    key_cols = [c for c in ["Avg_Cp","Avg_Cpk","Avg_Pp","Avg_Ppk"] if c in p.columns]
+    before = len(p)
+    if key_cols:
+        p = p.dropna(subset=key_cols, how="all")
+    stats["missing_removed"] = before - len(p)
+
+    dup_cols = [c for c in ["Date Range","Factory","Parameter","Machine","SKU Name"] if c in p.columns]
+    before = len(p)
+    if dup_cols:
+        p = p.drop_duplicates(subset=dup_cols, keep="first")
+    stats["duplicates_removed"] = before - len(p)
+
+    stats["cpk_outliers_removed"] = 0
+    if "Avg_Cpk" in p.columns and p["Avg_Cpk"].notna().sum() > 0:
+        Q1, Q3 = p["Avg_Cpk"].quantile([0.25, 0.75])
+        IQR = Q3 - Q1
+        lo = Q1 - 3 * IQR
+        before = len(p)
+        p = p[(p["Avg_Cpk"] >= lo) | p["Avg_Cpk"].isna()]
+        stats["cpk_outliers_removed"] = before - len(p)
+
+    stats["final"] = len(p)
+    return p, stats
 
 
 def filter_data(df, factory, week):
@@ -494,6 +574,7 @@ app.layout = html.Div(
         ),
         html.Div(id="upload-status",
                  style={"marginTop":"10px","fontSize":"13px","textAlign":"center"}),
+        html.Div(id="cleaning-summary", style={"marginTop":"12px"}),
     ], style={**CARD,"marginBottom":"16px"}),
 
     # ── FILTERS ───────────────────────────────────────────────────────────────
@@ -696,29 +777,41 @@ def clean_week_selection(values):
 # ── CALLBACK 1 — Parse uploaded file & store ──────────────────────────────────
 
 @app.callback(
-    Output("store-batch",    "data"),
-    Output("store-proc",     "data"),
-    Output("store-weeks",    "data"),
-    Output("upload-status",  "children"),
-    Output("factory-filter", "options"),
-    Output("factory-filter", "value"),
-    Output("week-filter",    "options"),
-    Output("week-filter",    "value"),
-    Input("upload-data",     "contents"),
-    State("upload-data",     "filename"),
+    Output("store-batch",     "data"),
+    Output("store-proc",      "data"),
+    Output("store-weeks",     "data"),
+    Output("upload-status",   "children"),
+    Output("cleaning-summary","children"),
+    Output("factory-filter",  "options"),
+    Output("factory-filter",  "value"),
+    Output("week-filter",     "options"),
+    Output("week-filter",     "value"),
+    Input("upload-data",      "contents"),
+    State("upload-data",      "filename"),
     prevent_initial_call=True,
 )
 def handle_upload(contents, filename):
     if contents is None:
-        return None, None, None, "", [], ["All"], [], ["All"]
+        return None, None, None, "", None, [], ["All"], [], ["All"]
 
     df_batch, df_proc, err = parse_upload(contents, filename)
     if err:
         status = html.Span(err, style={"color":C["a3"]})
-        return None, None, None, status, [], ["All"], [], ["All"]
+        return None, None, None, status, None, [], ["All"], [], ["All"]
 
-    batch, weeks = prep_batch(df_batch)
-    proc         = prep_proc(df_proc, weeks)
+    # Step 1 — basic prep (junk rows, numeric conversion, week detection)
+    batch_raw, weeks = prep_batch(df_batch)
+    proc_raw          = prep_proc(df_proc, weeks)
+
+    # Step 2 — auto-clean (duplicates, missing, outliers — same rules as clean_data.py)
+    batch, b_stats = clean_batch_data(batch_raw)
+    proc,  p_stats = clean_proc_data(proc_raw)
+
+    # Re-detect weeks in case any week got fully removed during cleaning
+    weeks = [w for w in weeks if w in batch["Week"].dropna().unique().tolist()
+             or w in proc["Week"].dropna().unique().tolist()]
+    batch["Week"] = pd.Categorical(batch["Week"], categories=weeks, ordered=True)
+    proc["Week"]  = pd.Categorical(proc["Week"],  categories=weeks, ordered=True)
 
     factories = ["All"] + sorted(batch["Factory"].dropna().unique().tolist())
     week_opts = [{"label":"All Weeks","value":"All"}] + \
@@ -729,9 +822,39 @@ def handle_upload(contents, filename):
         f"✅ Loaded: {filename}  |  {len(batch)} batch rows  |  {len(proc)} process rows  |  {len(weeks)} weeks detected",
         style={"color":C["a2"]})
 
+    def stat_row(label, before, after, removed_breakdown):
+        return html.Div([
+            html.Div([
+                html.Span(label, style={"fontWeight":600,"color":C["text"]}),
+                html.Span(f"  {before} → {after} rows", style={"color":C["a2"],"marginLeft":"8px"}),
+            ]),
+            html.Div(removed_breakdown,
+                     style={"color":C["muted"],"fontSize":"12px","marginTop":"2px"}),
+        ], style={"flex":1})
+
+    b_removed = (f"Removed: {b_stats['missing_removed']} missing-data rows · "
+                 f"{b_stats['duplicates_removed']} duplicates · "
+                 f"{b_stats['cpk_outliers_removed']} Cpk outliers · "
+                 f"{b_stats['dosing_outliers_removed']} dosing-accuracy outliers")
+    p_removed = (f"Removed: {p_stats['missing_removed']} missing-data rows · "
+                 f"{p_stats['duplicates_removed']} duplicates · "
+                 f"{p_stats['cpk_outliers_removed']} Cpk outliers")
+
+    summary = html.Div([
+        html.H3("🧹 Auto-Cleaning Summary",
+                style={"margin":"0 0 10px 0","fontSize":"14px","color":C["a2"]}),
+        html.Div([
+            stat_row("Batch sheet:",   b_stats["initial"], b_stats["final"], b_removed),
+            stat_row("Process sheet:", p_stats["initial"], p_stats["final"], p_removed),
+        ], style={"display":"flex","gap":"24px","flexWrap":"wrap"}),
+        html.P("Outliers are detected automatically using the IQR method (3×IQR) — "
+               "the same logic applied to the original May dataset, recalculated fresh for this file.",
+               style={"color":C["muted"],"fontSize":"11px","margin":"10px 0 0 0"}),
+    ], style={**CARD,"background":"#1a2a1a","border":f"1px solid {C['a2']}","marginBottom":0})
+
     return (batch.to_json(date_format="iso", orient="split"),
             proc.to_json(date_format="iso",  orient="split"),
-            weeks, status, fact_opts, ["All"], week_opts, ["All"])
+            weeks, status, summary, fact_opts, ["All"], week_opts, ["All"])
 
 # ── CALLBACK 2 — KPIs ─────────────────────────────────────────────────────────
 
