@@ -573,6 +573,8 @@ app.layout = html.Div(
             multiple=False,
         ),
         html.Div([
+            html.P("🧹 Cleaning Mode", style={"margin":"0 0 8px 0","fontSize":"13px",
+                                               "fontWeight":700,"color":C["a2"]}),
             dcc.RadioItems(
                 id="clean-toggle",
                 options=[
@@ -581,10 +583,16 @@ app.layout = html.Div(
                 ],
                 value="clean",
                 inline=False,
-                style={"color":C["text"],"fontSize":"13px","marginTop":"10px"},
-                labelStyle={"display":"block","marginBottom":"4px","cursor":"pointer"},
+                style={"color":C["text"],"fontSize":"13px"},
+                labelStyle={"display":"block","marginBottom":"6px","cursor":"pointer"},
             ),
-        ]),
+        ], style={
+            "marginTop":"14px","padding":"14px 16px",
+            "background":C["upload"],
+            "border":f"2px solid {C['a2']}",
+            "borderRadius":"10px",
+            "boxShadow":f"0 0 0 1px {C['a2']}33",
+        }),
         html.Div(id="upload-status",
                  style={"marginTop":"10px","fontSize":"13px","textAlign":"center"}),
         html.Div(id="cleaning-summary", style={"marginTop":"12px"}),
