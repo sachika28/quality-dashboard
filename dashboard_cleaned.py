@@ -536,41 +536,71 @@ app.index_string = """
             ::-webkit-scrollbar-thumb { background: #2A2D3E; border-radius: 6px; }
             ::-webkit-scrollbar-thumb:hover { background: #3a3e54; }
 
-            /* Dropdowns — dark theme */
-            .Select-control, .Select-menu-outer, .Select-value, .Select-input,
-            div[class*="-control"], div[class*="-menu"], div[class*="-singleValue"],
-            div[class*="-placeholder"], div[class*="-input"] {
+            /* ── Dropdowns (Dash dcc.Dropdown uses react-select v1 classnames) ── */
+            .dark-dropdown .Select-control {
                 background-color: #1E2535 !important;
-                color: #E8EAF0 !important;
-                border-color: #2A2D3E !important;
-            }
-            div[class*="-control"] {
+                border: 1.5px solid #2A2D3E !important;
                 border-radius: 8px !important;
-                border-width: 1.5px !important;
                 min-height: 40px !important;
-                transition: border-color 0.15s ease;
+                box-shadow: none !important;
             }
-            div[class*="-control"]:hover { border-color: #4F8EF7 !important; }
-            div[class*="-menu"] {
+            .dark-dropdown .Select-control:hover { border-color: #4F8EF7 !important; }
+            .dark-dropdown.is-open .Select-control { border-color: #4F8EF7 !important; }
+            .dark-dropdown .Select-placeholder,
+            .dark-dropdown .Select-value-label,
+            .dark-dropdown .Select-input > input {
+                color: #E8EAF0 !important;
+            }
+            .dark-dropdown .Select-menu-outer {
                 background-color: #1E2535 !important;
                 border: 1px solid #2A2D3E !important;
                 border-radius: 8px !important;
-                overflow: hidden;
+                margin-top: 4px;
+                box-shadow: 0 8px 24px rgba(0,0,0,0.5) !important;
             }
-            div[class*="-option"] { background-color: #1E2535 !important; color: #E8EAF0 !important; }
-            div[class*="-option"]:hover,
-            div[id*="react-select"][class*="is-focused"],
-            div[class*="-option"][class*="is-focused"] {
-                background-color: #2A3550 !important;
+            .dark-dropdown .Select-option {
+                background-color: #1E2535 !important;
+                color: #E8EAF0 !important;
             }
-            div[class*="-multiValue"] {
+            .dark-dropdown .Select-option.is-focused,
+            .dark-dropdown .Select-option:hover {
                 background-color: #2A3550 !important;
+                color: #ffffff !important;
+            }
+            .dark-dropdown .Select-option.is-selected {
+                background-color: #344066 !important;
+                color: #00D4AA !important;
+            }
+            .dark-dropdown .Select-arrow { border-color: #8B8FA8 transparent transparent !important; }
+            .dark-dropdown.is-open .Select-arrow { border-color: transparent transparent #8B8FA8 !important; }
+            .dark-dropdown .Select-clear-zone, .dark-dropdown .Select-arrow-zone {
+                color: #8B8FA8 !important;
+            }
+            /* Multi-select tags */
+            .dark-dropdown .Select-value {
+                background-color: #2A3550 !important;
+                border: 1px solid #4F8EF7 !important;
                 border-radius: 6px !important;
+                color: #E8EAF0 !important;
             }
-            div[class*="-multiValue"] > div { color: #E8EAF0 !important; }
-            svg[class*="-indicator"], div[class*="-indicatorSeparator"] {
-                color: #6B7180 !important; background-color: #2A2D3E !important;
+            .dark-dropdown .Select-value-icon {
+                border-right: 1px solid #4F8EF7 !important;
+                color: #8B8FA8 !important;
             }
+            .dark-dropdown .Select-value-icon:hover {
+                background-color: #FF6B6B !important;
+                color: #fff !important;
+            }
+            .dark-dropdown .Select-noresults { color: #8B8FA8 !important; background:#1E2535 !important; }
+            /* Fallback: also catch any react-select v2 hashed classnames just in case */
+            .dark-dropdown div[class*="-control"] { background-color: #1E2535 !important; border-color: #2A2D3E !important; }
+            .dark-dropdown div[class*="-menu"] { background-color: #1E2535 !important; }
+            .dark-dropdown div[class*="-option"] { background-color: #1E2535 !important; color: #E8EAF0 !important; }
+            .dark-dropdown div[class*="-singleValue"],
+            .dark-dropdown div[class*="-placeholder"],
+            .dark-dropdown div[class*="-multiValue"] span,
+            .dark-dropdown input { color: #E8EAF0 !important; }
+
 
             /* Tabs hover */
             .tab:hover { filter: brightness(1.15); transition: filter 0.15s ease; }
@@ -594,6 +624,12 @@ app.index_string = """
 
             /* Radio items focus ring */
             input[type="radio"] { accent-color: #00D4AA; width: 16px; height: 16px; }
+            .dark-radio label {
+                color: #E8EAF0 !important;
+                font-size: 13px !important;
+            }
+            .dark-radio label span { color: #E8EAF0 !important; }
+            .dark-radio input[type="radio"] { margin-right: 8px; vertical-align: middle; }
         </style>
     </head>
     <body>
@@ -658,7 +694,7 @@ app.layout = html.Div(
                    style={"color":C["muted"],"margin":"6px 0 0 0","fontSize":"12.5px",
                           "letterSpacing":"0.2px"}),
         ], style={"flex":1}),
-        html.Div("v1.0", style={
+        html.Div("v1.2 · styled", style={
             "fontFamily":"'JetBrains Mono', monospace","fontSize":"11px",
             "color":C["muted"],"background":C["upload"],"padding":"4px 10px",
             "borderRadius":"6px","border":f"1px solid {C['border']}","alignSelf":"flex-start",
@@ -690,15 +726,14 @@ app.layout = html.Div(
                                                "fontWeight":700,"color":C["a2"]}),
             dcc.RadioItems(
                 id="clean-toggle",
+                className="dark-radio",
                 options=[
                     {"label":"  Auto-clean this file (recommended for raw/uncleaned data)","value":"clean"},
                     {"label":"  Skip cleaning — file is already cleaned","value":"raw"},
                 ],
                 value="clean",
                 inline=False,
-                style={"fontSize":"13px"},
-                labelStyle={"display":"block","marginBottom":"6px","cursor":"pointer",
-                            "color":C["text"]},
+                labelStyle={"display":"block","marginBottom":"6px","cursor":"pointer"},
             ),
         ], style={
             "marginTop":"14px","padding":"14px 16px",
@@ -714,14 +749,16 @@ app.layout = html.Div(
 
     # ── FILTERS ───────────────────────────────────────────────────────────────
     html.Div([
-        html.Label("Factory:", style={"color":C["muted"],"fontSize":"13px","marginRight":"8px"}),
+        html.Label("Factory:", style={"color":C["muted"],"fontSize":"13px","marginRight":"8px",
+                                       "fontWeight":600}),
         dcc.Dropdown(id="factory-filter", options=[], value=["All"], clearable=False,
-                     multi=True, placeholder="Upload file first",
-                     style={"width":"320px","color":"#000","marginRight":"24px"}),
-        html.Label("Week:", style={"color":C["muted"],"fontSize":"13px","marginRight":"8px"}),
+                     multi=True, placeholder="Upload file first", className="dark-dropdown",
+                     style={"width":"320px","marginRight":"24px"}),
+        html.Label("Week:", style={"color":C["muted"],"fontSize":"13px","marginRight":"8px",
+                                    "fontWeight":600}),
         dcc.Dropdown(id="week-filter", options=[], value=["All"], clearable=False,
-                     multi=True, placeholder="Upload file first",
-                     style={"width":"380px","color":"#000"}),
+                     multi=True, placeholder="Upload file first", className="dark-dropdown",
+                     style={"width":"380px"}),
     ], style={"display":"flex","alignItems":"center","marginBottom":"16px",
               "flexWrap":"wrap","gap":"8px"}),
 
