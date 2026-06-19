@@ -1,6 +1,7 @@
 dash
 pandas
 plotly
-numpy
 openpyxl
 gunicorn
+numpy
+scikit-learn

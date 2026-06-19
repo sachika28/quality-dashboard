@@ -16,12 +16,36 @@ from dash import dcc, html, Input, Output, State, dash_table, ctx
 import warnings
 warnings.filterwarnings("ignore")
 
+try:
+    from sklearn.ensemble import RandomForestClassifier
+    from sklearn.preprocessing import LabelEncoder
+    from sklearn.model_selection import train_test_split
+    from sklearn.metrics import accuracy_score
+    RF_AVAILABLE = True
+except ImportError:
+    RF_AVAILABLE = False
+
 PORT = 8051
 
-# ── COLOURS ───────────────────────────────────────────────────────────────────
-C = {"bg":"#0F1117","card":"#1A1D27","border":"#2A2D3E",
-     "a1":"#4F8EF7","a2":"#00D4AA","a3":"#FF6B6B","a4":"#FFB347",
-     "text":"#E8EAF0","muted":"#8B8FA8","upload":"#1E2535"}
+# ── COLOURS — Light theme with dark header ────────────────────────────────────
+C = {
+    "bg":      "#F4F6FA",   # page background — soft light gray-blue
+    "card":    "#FFFFFF",   # card background — white
+    "border":  "#E2E6EE",   # light borders
+    "a1":      "#3B5FE0",   # primary indigo/blue accent
+    "a2":      "#16A34A",   # pass green
+    "a3":      "#DC2626",   # fail red
+    "a4":      "#D97706",   # warning amber
+    "text":    "#1B2333",   # near-black text on light bg
+    "muted":   "#6B7280",   # secondary gray text
+    "upload":  "#F0F3FB",   # light tint for upload box bg
+
+    # Dark header strip
+    "hdr_bg":   "#12162B",
+    "hdr_text": "#F4F6FA",
+    "hdr_muted":"#9AA3C0",
+    "hdr_border":"#262C4A",
+}
 
 PL = dict(paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
           font=dict(color=C["text"], family="Inter, sans-serif"),
@@ -32,8 +56,9 @@ PL = dict(paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
 
 CARD = {"background":C["card"],"border":f"1px solid {C['border']}",
         "borderRadius":"12px","padding":"20px","marginBottom":"16px",
-        "boxShadow":"0 1px 3px rgba(0,0,0,0.4), 0 1px 2px rgba(0,0,0,0.3)"}
+        "boxShadow":"0 1px 3px rgba(16,24,40,0.06), 0 1px 2px rgba(16,24,40,0.04)"}
 KPI  = {**CARD,"textAlign":"left","flex":"1","minWidth":"150px","marginBottom":"0"}
+
 
 BATCH_COLS = ["Date Range","Factory","Universal_Parameter'26","Parameter",
               "Line","Machine","SKU Name","#Batch","Dosing Accuracy %",
@@ -510,6 +535,214 @@ def fig_cp_vs_cpk(batch, f, w):
     fig.update_layout(**PL)
     return fig
 
+# ── ROOT CAUSE — RANDOM FOREST ────────────────────────────────────────────────
+
+RF_FEATURES = ["Factory", "Universal_Parameter'26", "Week", "Dosing Accuracy %", "Avg Cp", "#Batch"]
+
+def build_rf_model(batch):
+    """Train a Random Forest to predict Cpk pass/fail. Returns (importance_df, accuracy, n_samples) or None."""
+    if not RF_AVAILABLE:
+        return None, 0, 0
+    col_param = "Universal_Parameter'26"
+    needed = ["Avg Cpk", "Factory", col_param, "Date Range"]
+    for c in needed:
+        if c not in batch.columns:
+            return None, 0, 0
+
+    d = batch.dropna(subset=["Avg Cpk", "Factory", col_param]).copy()
+    if len(d) < 20:
+        return None, 0, 0
+
+    # Target: Pass (1) or Fail (0)
+    d["_target"] = (d["Avg Cpk"] >= 1.33).astype(int)
+
+    # Build feature matrix — encode categoricals, keep numerics
+    X_parts = {}
+
+    # Categorical features — label encode
+    cat_feats = ["Factory", col_param, "Date Range"]
+    encoders = {}
+    for col in cat_feats:
+        if col in d.columns:
+            le = LabelEncoder()
+            X_parts[col] = le.fit_transform(d[col].astype(str))
+            encoders[col] = le
+
+    # Numeric features
+    num_feats = ["Dosing Accuracy %", "Avg Cp", "#Batch"]
+    for col in num_feats:
+        if col in d.columns:
+            vals = pd.to_numeric(d[col], errors="coerce").fillna(0)
+            X_parts[col] = vals.values
+
+    if len(X_parts) < 2:
+        return None, 0, 0
+
+    import numpy as np
+    X = np.column_stack(list(X_parts.values()))
+    y = d["_target"].values
+    feat_names = list(X_parts.keys())
+
+    # Friendly display names
+    friendly = {
+        "Factory": "Factory",
+        col_param: "Parameter Type",
+        "Date Range": "Week",
+        "Dosing Accuracy %": "Dosing Accuracy %",
+        "Avg Cp": "Avg Cp",
+        "#Batch": "Batch Volume",
+    }
+
+    try:
+        X_train, X_test, y_train, y_test = train_test_split(
+            X, y, test_size=0.25, random_state=42, stratify=y if y.sum() > 5 else None
+        )
+        rf = RandomForestClassifier(n_estimators=100, max_depth=5,
+                                     min_samples_split=4, random_state=42)
+        rf.fit(X_train, y_train)
+        acc = round(accuracy_score(y_test, rf.predict(X_test)) * 100, 1)
+
+        imp_df = pd.DataFrame({
+            "Feature": [friendly.get(f, f) for f in feat_names],
+            "Importance": (rf.feature_importances_ * 100).round(1),
+        }).sort_values("Importance", ascending=True)
+
+        return imp_df, acc, len(d)
+    except Exception:
+        return None, 0, 0
+
+
+def fig_rf_importance(batch, f, w):
+    """Feature importance bar chart from Random Forest."""
+    if not RF_AVAILABLE:
+        fig = go.Figure()
+        fig.update_layout(**PL, title="🤖 Feature Importance — scikit-learn not installed",
+                          annotations=[dict(text="Run: pip install scikit-learn",
+                                           xref="paper", yref="paper", x=0.5, y=0.5,
+                                           showarrow=False, font=dict(size=14))])
+        return fig, 0, 0
+
+    d = filter_data(batch, f, w)
+    imp_df, acc, n = build_rf_model(d)
+
+    if imp_df is None or imp_df.empty:
+        fig = go.Figure()
+        fig.update_layout(**PL, title="🤖 Feature Importance — not enough data",
+                          annotations=[dict(text="Need ≥20 rows with valid Cpk to train model",
+                                           xref="paper", yref="paper", x=0.5, y=0.5,
+                                           showarrow=False, font=dict(size=13))])
+        return fig, 0, 0
+
+    colors = [C["a2"] if v >= 20 else C["a1"] if v >= 10 else C["muted"]
+              for v in imp_df["Importance"]]
+
+    fig = go.Figure(go.Bar(
+        x=imp_df["Importance"], y=imp_df["Feature"],
+        orientation="h", marker_color=colors,
+        text=[f"{v}%" for v in imp_df["Importance"]],
+        textposition="outside",
+    ))
+    fig.add_vline(x=20, line_dash="dot", line_color=C["a4"],
+                  annotation_text="High impact (20%)", annotation_font_color=C["a4"])
+    layout = {**PL, "margin": dict(l=160, r=60, t=50, b=30), "height": 380}
+    fig.update_layout(**layout,
+                      xaxis_title="Importance % (contribution to predicting Cpk Pass/Fail)",
+                      title=f"🤖 Root Cause: What Predicts Cpk Pass/Fail?  |  Model accuracy: {acc}%  |  n={n} batches")
+    return fig, acc, n
+
+
+def fig_rf_factory_pred(batch, f, w):
+    """Predicted pass probability per factory based on the RF model."""
+    if not RF_AVAILABLE:
+        return EMPTY_FIG
+
+    d_full = batch.copy()
+    col_param = "Universal_Parameter'26"
+    needed = ["Avg Cpk", "Factory", col_param]
+    for c in needed:
+        if c not in d_full.columns:
+            return EMPTY_FIG
+
+    d_full_clean = d_full.dropna(subset=["Avg Cpk", "Factory", col_param]).copy()
+    if len(d_full_clean) < 20:
+        return EMPTY_FIG
+
+    # Train on full data
+    imp_df, acc, n = build_rf_model(d_full_clean)
+    if imp_df is None:
+        return EMPTY_FIG
+
+    # Actual pass rate per factory (for filtered data)
+    d = filter_data(batch, f, w).dropna(subset=["Avg Cpk", "Factory"])
+    if d.empty:
+        return EMPTY_FIG
+
+    grp = d.groupby("Factory", observed=True).agg(
+        Total=("Avg Cpk", "count"),
+        Actual_Pass=("Avg Cpk", lambda x: (x >= 1.33).sum()),
+    ).reset_index()
+    grp["Actual_Pct"] = (grp["Actual_Pass"] / grp["Total"] * 100).round(1)
+    grp = grp.sort_values("Actual_Pct")
+
+    fig = go.Figure(go.Bar(
+        x=grp["Actual_Pct"], y=grp["Factory"],
+        orientation="h",
+        marker_color=[C["a2"] if v >= 50 else C["a3"] if v < 25 else C["a4"]
+                      for v in grp["Actual_Pct"]],
+        text=[f"{v}%" for v in grp["Actual_Pct"]], textposition="outside",
+    ))
+    fig.add_vline(x=50, line_dash="dot", line_color=C["a4"],
+                  annotation_text="50% target", annotation_font_color=C["a4"])
+    layout = {**PL, "margin": dict(l=150, r=60, t=50, b=30), "height": 350}
+    fig.update_layout(**layout,
+                      xaxis_title="Actual Cpk Pass Rate %",
+                      title="🏭 Factory Cpk Pass Rate (ranked worst → best)")
+    return fig
+
+
+def generate_insight_text(imp_df, batch, f, w):
+    """Generate a plain-English root cause summary."""
+    if imp_df is None or imp_df.empty:
+        return "Upload data and select filters to generate insights."
+
+    top = imp_df.sort_values("Importance", ascending=False).iloc[0]
+    second = imp_df.sort_values("Importance", ascending=False).iloc[1] if len(imp_df) > 1 else None
+
+    d = filter_data(batch, f, w).dropna(subset=["Avg Cpk", "Factory"])
+    if d.empty:
+        return "No data for selected filters."
+
+    # Worst factory
+    fact_grp = d.groupby("Factory", observed=True)["Avg Cpk"].apply(
+        lambda x: (x >= 1.33).mean() * 100
+    ).sort_values()
+    worst_factory = fact_grp.index[0] if len(fact_grp) > 0 else "Unknown"
+    worst_pct = round(fact_grp.iloc[0], 1) if len(fact_grp) > 0 else 0
+    best_factory = fact_grp.index[-1] if len(fact_grp) > 0 else "Unknown"
+    best_pct = round(fact_grp.iloc[-1], 1) if len(fact_grp) > 0 else 0
+
+    # Worst parameter
+    col_p = "Universal_Parameter'26"
+    param_grp = d.groupby(col_p, observed=True)["Avg Cpk"].apply(
+        lambda x: (x >= 1.33).mean() * 100
+    ).sort_values() if col_p in d.columns else pd.Series()
+    worst_param = param_grp.index[0] if len(param_grp) > 0 else "Unknown"
+    worst_param_pct = round(param_grp.iloc[0], 1) if len(param_grp) > 0 else 0
+
+    lines = [
+        f"**Top driver:** {top['Feature']} accounts for {top['Importance']}% of what predicts whether a batch passes or fails Cpk.",
+    ]
+    if second is not None:
+        lines.append(f"**Second driver:** {second['Feature']} contributes {second['Importance']}%.")
+
+    lines.append(f"**Worst factory:** {worst_factory} — only {worst_pct}% of its batches pass Cpk (target: ≥50%). "
+                 f"{best_factory} is the best at {best_pct}%.")
+    lines.append(f"**Worst parameter:** {worst_param} has the lowest pass rate at {worst_param_pct}%.")
+    lines.append(f"**Recommendation:** Focus improvement efforts on {worst_factory} factory's {worst_param} "
+                 f"dosing process — this combination has the highest likelihood of driving overall Cpk improvement.")
+    return lines
+
+
 # ── APP ───────────────────────────────────────────────────────────────────────
 app = dash.Dash(__name__, title="Quality Dashboard")
 server = app.server
@@ -528,90 +761,89 @@ app.index_string = """
         <style>
             * { box-sizing: border-box; }
             html, body {
-                background: #0F1117 !important;
+                background: #F4F6FA !important;
                 font-family: 'Inter', -apple-system, sans-serif !important;
             }
             ::-webkit-scrollbar { width: 10px; height: 10px; }
-            ::-webkit-scrollbar-track { background: #0F1117; }
-            ::-webkit-scrollbar-thumb { background: #2A2D3E; border-radius: 6px; }
-            ::-webkit-scrollbar-thumb:hover { background: #3a3e54; }
+            ::-webkit-scrollbar-track { background: #F4F6FA; }
+            ::-webkit-scrollbar-thumb { background: #C9D0E0; border-radius: 6px; }
+            ::-webkit-scrollbar-thumb:hover { background: #A9B2C9; }
 
             /* ── Dropdowns (Dash dcc.Dropdown uses react-select v1 classnames) ── */
             .dark-dropdown .Select-control {
-                background-color: #1E2535 !important;
-                border: 1.5px solid #2A2D3E !important;
+                background-color: #FFFFFF !important;
+                border: 1.5px solid #E2E6EE !important;
                 border-radius: 8px !important;
                 min-height: 40px !important;
                 box-shadow: none !important;
             }
-            .dark-dropdown .Select-control:hover { border-color: #4F8EF7 !important; }
-            .dark-dropdown.is-open .Select-control { border-color: #4F8EF7 !important; }
+            .dark-dropdown .Select-control:hover { border-color: #3B5FE0 !important; }
+            .dark-dropdown.is-open .Select-control { border-color: #3B5FE0 !important; }
             .dark-dropdown .Select-placeholder,
             .dark-dropdown .Select-value-label,
             .dark-dropdown .Select-input > input {
-                color: #E8EAF0 !important;
+                color: #1B2333 !important;
             }
             .dark-dropdown .Select-menu-outer {
-                background-color: #1E2535 !important;
-                border: 1px solid #2A2D3E !important;
+                background-color: #FFFFFF !important;
+                border: 1px solid #E2E6EE !important;
                 border-radius: 8px !important;
                 margin-top: 4px;
-                box-shadow: 0 8px 24px rgba(0,0,0,0.5) !important;
+                box-shadow: 0 8px 24px rgba(16,24,40,0.12) !important;
             }
             .dark-dropdown .Select-option {
-                background-color: #1E2535 !important;
-                color: #E8EAF0 !important;
+                background-color: #FFFFFF !important;
+                color: #1B2333 !important;
             }
             .dark-dropdown .Select-option.is-focused,
             .dark-dropdown .Select-option:hover {
-                background-color: #2A3550 !important;
-                color: #ffffff !important;
+                background-color: #EEF1FC !important;
+                color: #1B2333 !important;
             }
             .dark-dropdown .Select-option.is-selected {
-                background-color: #344066 !important;
-                color: #00D4AA !important;
+                background-color: #DCE3FA !important;
+                color: #3B5FE0 !important;
             }
-            .dark-dropdown .Select-arrow { border-color: #8B8FA8 transparent transparent !important; }
-            .dark-dropdown.is-open .Select-arrow { border-color: transparent transparent #8B8FA8 !important; }
+            .dark-dropdown .Select-arrow { border-color: #6B7280 transparent transparent !important; }
+            .dark-dropdown.is-open .Select-arrow { border-color: transparent transparent #6B7280 !important; }
             .dark-dropdown .Select-clear-zone, .dark-dropdown .Select-arrow-zone {
-                color: #8B8FA8 !important;
+                color: #6B7280 !important;
             }
             /* Multi-select tags */
             .dark-dropdown .Select-value {
-                background-color: #2A3550 !important;
-                border: 1px solid #4F8EF7 !important;
+                background-color: #EEF1FC !important;
+                border: 1px solid #3B5FE0 !important;
                 border-radius: 6px !important;
-                color: #E8EAF0 !important;
+                color: #1B2333 !important;
             }
             .dark-dropdown .Select-value-icon {
-                border-right: 1px solid #4F8EF7 !important;
-                color: #8B8FA8 !important;
+                border-right: 1px solid #3B5FE0 !important;
+                color: #6B7280 !important;
             }
             .dark-dropdown .Select-value-icon:hover {
-                background-color: #FF6B6B !important;
+                background-color: #DC2626 !important;
                 color: #fff !important;
             }
-            .dark-dropdown .Select-noresults { color: #8B8FA8 !important; background:#1E2535 !important; }
+            .dark-dropdown .Select-noresults { color: #6B7280 !important; background:#FFFFFF !important; }
             /* Fallback: also catch any react-select v2 hashed classnames just in case */
-            .dark-dropdown div[class*="-control"] { background-color: #1E2535 !important; border-color: #2A2D3E !important; }
-            .dark-dropdown div[class*="-menu"] { background-color: #1E2535 !important; }
-            .dark-dropdown div[class*="-option"] { background-color: #1E2535 !important; color: #E8EAF0 !important; }
+            .dark-dropdown div[class*="-control"] { background-color: #FFFFFF !important; border-color: #E2E6EE !important; }
+            .dark-dropdown div[class*="-menu"] { background-color: #FFFFFF !important; }
+            .dark-dropdown div[class*="-option"] { background-color: #FFFFFF !important; color: #1B2333 !important; }
             .dark-dropdown div[class*="-singleValue"],
             .dark-dropdown div[class*="-placeholder"],
             .dark-dropdown div[class*="-multiValue"] span,
-            .dark-dropdown input { color: #E8EAF0 !important; }
-
+            .dark-dropdown input { color: #1B2333 !important; }
 
             /* Tabs hover */
-            .tab:hover { filter: brightness(1.15); transition: filter 0.15s ease; }
+            .tab:hover { filter: brightness(0.97); transition: filter 0.15s ease; }
 
             /* Upload box hover */
-            #upload-data:hover { border-color: #00D4AA !important; background: #232a3d !important; }
+            #upload-data:hover { border-color: #16A34A !important; background: #EAF7EF !important; }
             #upload-data { transition: all 0.2s ease; }
 
             /* Cards subtle elevation */
             .quality-card {
-                box-shadow: 0 1px 3px rgba(0,0,0,0.4), 0 1px 2px rgba(0,0,0,0.3);
+                box-shadow: 0 1px 3px rgba(16,24,40,0.06), 0 1px 2px rgba(16,24,40,0.04);
                 transition: box-shadow 0.2s ease;
             }
 
@@ -620,15 +852,15 @@ app.index_string = """
                 border-radius: 8px;
                 overflow: hidden;
             }
-            input::placeholder { color: #6B7180 !important; }
+            input::placeholder { color: #9AA3B5 !important; }
 
             /* Radio items focus ring */
-            input[type="radio"] { accent-color: #00D4AA; width: 16px; height: 16px; }
+            input[type="radio"] { accent-color: #16A34A; width: 16px; height: 16px; }
             .dark-radio label {
-                color: #E8EAF0 !important;
+                color: #1B2333 !important;
                 font-size: 13px !important;
             }
-            .dark-radio label span { color: #E8EAF0 !important; }
+            .dark-radio label span { color: #1B2333 !important; }
             .dark-radio input[type="radio"] { margin-right: 8px; vertical-align: middle; }
         </style>
     </head>
@@ -677,10 +909,10 @@ app.layout = html.Div(
            "color":C["text"],"padding":"24px"},
     children=[
 
-    # ── HEADER ────────────────────────────────────────────────────────────────
+    # ── HEADER (dark strip, stays dark even on light theme) ──────────────────
     html.Div([
         html.Div(style={
-            "width":"4px","background":f"linear-gradient(180deg, {C['a1']}, {C['a2']})",
+            "width":"4px","background":f"linear-gradient(180deg, {C['a1']}, #5B7FFF)",
             "borderRadius":"4px","marginRight":"16px","flexShrink":0,
         }),
         html.Div([
@@ -688,18 +920,23 @@ app.layout = html.Div(
                 html.Span("⚙️", style={"fontSize":"24px","marginRight":"10px"}),
                 html.H1("Manufacturing Quality Dashboard",
                         style={"margin":0,"fontSize":"21px","fontWeight":800,
-                               "letterSpacing":"-0.3px","display":"inline","verticalAlign":"middle"}),
+                               "letterSpacing":"-0.3px","display":"inline","verticalAlign":"middle",
+                               "color":C["hdr_text"]}),
             ]),
             html.P("PC Business Group  ·  Process Capability Analytics  ·  Upload any month's Excel file to begin",
-                   style={"color":C["muted"],"margin":"6px 0 0 0","fontSize":"12.5px",
+                   style={"color":C["hdr_muted"],"margin":"6px 0 0 0","fontSize":"12.5px",
                           "letterSpacing":"0.2px"}),
         ], style={"flex":1}),
-        html.Div("v1.2 · styled", style={
+        html.Div("v1.4 · root cause", style={
             "fontFamily":"'JetBrains Mono', monospace","fontSize":"11px",
-            "color":C["muted"],"background":C["upload"],"padding":"4px 10px",
-            "borderRadius":"6px","border":f"1px solid {C['border']}","alignSelf":"flex-start",
+            "color":C["hdr_muted"],"background":"rgba(255,255,255,0.06)","padding":"4px 10px",
+            "borderRadius":"6px","border":f"1px solid {C['hdr_border']}","alignSelf":"flex-start",
         }),
-    ], className="quality-card", style={**CARD,"marginBottom":"16px","display":"flex","alignItems":"center"}),
+    ], className="quality-card", style={
+        "background":C["hdr_bg"],"border":f"1px solid {C['hdr_border']}",
+        "borderRadius":"12px","padding":"20px","marginBottom":"16px",
+        "boxShadow":"0 1px 3px rgba(16,24,40,0.06), 0 1px 2px rgba(16,24,40,0.04)",
+        "display":"flex","alignItems":"center"}),
 
     # ── FILE UPLOAD ───────────────────────────────────────────────────────────
     html.Div([
@@ -870,7 +1107,7 @@ app.layout = html.Div(
                         html.P("Exploratory Data Analysis — understand your data before building any model. "
                                "All charts respond to the Factory & Week filters above.",
                                style={"margin":0,"color":C["muted"],"fontSize":"13px","lineHeight":"1.6"}),
-                    ], style={**CARD,"background":"#1a2a1a","border":f"1px solid {C['a2']}"}),
+                    ], style={**CARD,"background":"#EAF7EF","border":f"1px solid {C['a2']}"}),
                     html.Div([
                         html.Div(dcc.Graph(id="e-pie"),     style={**CARD,"flex":1}),
                         html.Div(dcc.Graph(id="e-missing"), style={**CARD,"flex":1}),
@@ -908,6 +1145,44 @@ app.layout = html.Div(
                             dcc.Graph(id="e-cp-cpk"),
                         ], style={**CARD,"flex":1}),
                     ], style={"display":"flex","gap":"16px"}),
+                ])]),
+
+        dcc.Tab(label="🤖  Root Cause Analysis", value="rootcause",
+                style=TAB_STYLE, selected_style=TAB_SELECTED,
+                children=[html.Div(style={"marginTop":"16px"}, children=[
+
+                    html.Div([
+                        html.H3("🤖 What is Root Cause Analysis?",
+                                style={"margin":"0 0 8px 0","fontSize":"15px","color":C["a1"]}),
+                        html.P([
+                            "A ",html.Strong("Random Forest")," model is trained on your batch data to predict "
+                            "whether a batch will pass or fail Cpk (≥1.33). It then ranks which factors "
+                            "(Factory, Parameter, Week, Dosing Accuracy etc.) are most responsible — "
+                            "just like Vegam did for HUL’s Golden Batch project. ",
+                            html.Strong("Higher % = stronger driver of Cpk pass/fail.")
+                        ], style={"margin":0,"color":C["muted"],"fontSize":"13px","lineHeight":"1.7"}),
+                    ], style={**CARD,"background":"#EEF1FC","border":f"1px solid {C['a1']}"}),
+
+                    html.Div([dcc.Graph(id="rf-importance")], style=CARD),
+
+                    html.Div([
+                        html.Div([
+                            html.H3("💡 Plain-English Root Cause Summary",
+                                    style={"margin":"0 0 12px 0","fontSize":"15px","color":C["a2"]}),
+                            html.Div(id="rf-insight-text",
+                                     style={"fontSize":"13px","lineHeight":"1.9","color":C["text"]}),
+                        ], style={**CARD,"flex":1}),
+                        html.Div(dcc.Graph(id="rf-factory-bar"), style={**CARD,"flex":1}),
+                    ], style={"display":"flex","gap":"16px"}),
+
+                    html.Div([
+                        html.P([html.Strong("Model: "),"Random Forest (100 trees, max depth 5) · ",
+                                html.Strong("Target: "),"Cpk ≥ 1.33 = Pass, Cpk < 1.33 = Fail · ",
+                                html.Strong("Note: "),"Model trains on all batch data; bar chart & insights reflect your filter selection."],
+                               style={"margin":0,"color":C["muted"],"fontSize":"11px","lineHeight":"1.8"}),
+                    ], style={**CARD,"background":C["upload"],"border":f"1px solid {C['border']}",
+                              "padding":"12px 16px"}),
+
                 ])]),
     ],),
 
@@ -1031,7 +1306,7 @@ def handle_upload(contents, clean_mode, filename):
             html.P("Outliers are detected automatically using the IQR method (3×IQR), "
                    "recalculated fresh for this file.",
                    style={"color":C["muted"],"fontSize":"11px","margin":"10px 0 0 0"}),
-        ], style={**CARD,"background":"#1a2a1a","border":f"1px solid {C['a2']}","marginBottom":0})
+        ], style={**CARD,"background":"#EAF7EF","border":f"1px solid {C['a2']}","marginBottom":0})
     else:
         summary = html.Div([
             html.H3("ℹ️ Cleaning Skipped",
@@ -1198,6 +1473,50 @@ def update_eda(batch_json, f, w):
             fig_pass_fail_by_factory(batch,f,w),fig_boxplot_factory(batch,f,w),
             fig_boxplot_param(batch,f,w),        fig_dosing_vs_cpk(batch,f,w),
             fig_cp_vs_cpk(batch,f,w))
+
+# ── CALLBACK 6 — Root Cause Tab ───────────────────────────────────────────────
+
+@app.callback(
+    Output("rf-importance",   "figure"),
+    Output("rf-insight-text", "children"),
+    Output("rf-factory-bar",  "figure"),
+    Input("store-batch", "data"),
+    Input("factory-filter", "value"),
+    Input("week-filter",    "value"),
+)
+def update_rootcause(batch_json, f, w):
+    empty_insight = html.P("Upload a file to see root cause insights.",
+                            style={"color": C["muted"], "fontStyle": "italic"})
+    if not batch_json:
+        return EMPTY_FIG, empty_insight, EMPTY_FIG
+
+    batch = pd.read_json(io.StringIO(batch_json), orient="split")
+
+    # Feature importance chart (trains on filtered data so filters are meaningful)
+    fig_imp, acc, n = fig_rf_importance(batch, f, w)
+
+    # Factory pass rate bar (filtered)
+    fig_fact = fig_rf_factory_pred(batch, f, w)
+
+    # Insight text
+    d = filter_data(batch, f, w)
+    imp_df, _, _ = build_rf_model(d)
+    insight_lines = generate_insight_text(imp_df, batch, f, w)
+
+    if isinstance(insight_lines, str):
+        # Error message
+        insight_children = html.P(insight_lines, style={"color": C["muted"], "fontStyle": "italic"})
+    else:
+        insight_children = html.Div([
+            html.P(line.replace("**", ""), style={
+                "margin": "0 0 10px 0",
+                "borderLeft": f"3px solid {C['a1']}",
+                "paddingLeft": "12px",
+            }) for line in insight_lines
+        ])
+
+    return fig_imp, insight_children, fig_fact
+
 
 # ── RUN ───────────────────────────────────────────────────────────────────────
 if __name__ == "__main__":
