@@ -743,6 +743,94 @@ def generate_insight_text(imp_df, batch, f, w):
     return lines
 
 
+# ── GOLDEN BATCH FINDER ───────────────────────────────────────────────────────
+
+GOLDEN_COLS = ["Date Range","Factory","Universal_Parameter'26","Parameter",
+               "Machine","SKU Name","#Batch","Dosing Accuracy %","Avg Cp","Avg Cpk","Avg Pp","Avg Ppk"]
+
+def get_golden_batches(batch, f, w, pct=15):
+    """Return (golden_df, failing_df, threshold_cpk) for the top pct% by Avg Cpk."""
+    d = filter_data(batch, f, w).dropna(subset=["Avg Cpk"]).copy()
+    if d.empty:
+        return pd.DataFrame(), pd.DataFrame(), 0.0
+    thresh = d["Avg Cpk"].quantile(1 - pct / 100)
+    golden  = d[d["Avg Cpk"] >= thresh].copy()
+    failing = d[d["Avg Cpk"] <  thresh].copy()
+    return golden, failing, round(thresh, 3)
+
+
+def golden_range_card(label, golden_col, failing_col, unit="", color="#D97706"):
+    """Single KPI-style card comparing golden vs failing range."""
+    g_vals = golden_col.dropna()
+    f_vals = failing_col.dropna()
+    if g_vals.empty:
+        return html.Div()
+    g_lo, g_hi = round(g_vals.min(), 3), round(g_vals.max(), 3)
+    f_avg = round(f_vals.mean(), 3) if not f_vals.empty else "—"
+    return html.Div([
+        html.Div(style={"height":"3px","background":color,
+                        "borderRadius":"3px","marginBottom":"10px"}),
+        html.P(label, style={"color":C["muted"],"fontSize":"11px","margin":"0 0 4px 0",
+                              "textTransform":"uppercase","letterSpacing":"1px","fontWeight":600}),
+        html.H3(f"{g_lo}{unit} → {g_hi}{unit}",
+                style={"color":color,"margin":"0 0 4px 0","fontSize":"18px","fontWeight":800,
+                       "fontFamily":"'JetBrains Mono', monospace"}),
+        html.P(f"Failing avg: {f_avg}{unit}",
+               style={"color":C["muted"],"fontSize":"11px","margin":0}),
+    ], style={**KPI, "borderLeft":f"3px solid {color}"})
+
+
+def fig_golden_compare(golden, failing):
+    """Side-by-side box comparison of Cpk, Cp, Dosing Accuracy for golden vs failing."""
+    if golden.empty:
+        return EMPTY_FIG
+
+    metrics = [m for m in ["Avg Cpk","Avg Cp","Dosing Accuracy %"] if m in golden.columns]
+    if not metrics:
+        return EMPTY_FIG
+
+    fig = go.Figure()
+    for metric in metrics:
+        g_vals = golden[metric].dropna()
+        f_vals = failing[metric].dropna() if not failing.empty else pd.Series()
+        fig.add_trace(go.Box(y=g_vals, name=f"🥇 {metric}",
+                             marker_color="#D97706", boxmean=True,
+                             legendgroup=metric))
+        if not f_vals.empty:
+            fig.add_trace(go.Box(y=f_vals, name=f"❌ {metric}",
+                                 marker_color=C["a3"], boxmean=True,
+                                 legendgroup=metric))
+
+    fig.update_layout(**PL, title="Golden vs Failing — Key Metric Distributions",
+                      boxmode="group")
+    return fig
+
+
+def fig_golden_factory(golden, batch, f, w):
+    """How many golden batches came from each factory."""
+    if golden.empty or "Factory" not in golden.columns:
+        return EMPTY_FIG
+    d_all = filter_data(batch, f, w).dropna(subset=["Avg Cpk","Factory"])
+    total  = d_all.groupby("Factory", observed=True).size().reset_index(name="Total")
+    g_cnt  = golden.groupby("Factory", observed=True).size().reset_index(name="Golden")
+    merged = total.merge(g_cnt, on="Factory", how="left").fillna(0)
+    merged["Golden Pct"] = (merged["Golden"] / merged["Total"] * 100).round(1)
+    merged = merged.sort_values("Golden Pct")
+
+    fig = go.Figure(go.Bar(
+        x=merged["Golden Pct"], y=merged["Factory"],
+        orientation="h",
+        marker_color=["#D97706" if v >= 20 else C["a1"] if v >= 10 else C["muted"]
+                      for v in merged["Golden Pct"]],
+        text=[f"{v}%" for v in merged["Golden Pct"]],
+        textposition="outside",
+    ))
+    fig.update_layout(**PL, xaxis_title="% of factory's batches that are Golden",
+                      title="🏭 Golden Batch Share by Factory", height=350)
+    fig.update_layout(margin=dict(l=150, r=60, t=50, b=30))
+    return fig
+
+
 # ── APP ───────────────────────────────────────────────────────────────────────
 app = dash.Dash(__name__, title="Quality Dashboard")
 server = app.server
@@ -927,7 +1015,7 @@ app.layout = html.Div(
                    style={"color":C["hdr_muted"],"margin":"6px 0 0 0","fontSize":"12.5px",
                           "letterSpacing":"0.2px"}),
         ], style={"flex":1}),
-        html.Div("v1.4 · root cause", style={
+        html.Div("v1.9 · margin fix", style={
             "fontFamily":"'JetBrains Mono', monospace","fontSize":"11px",
             "color":C["hdr_muted"],"background":"rgba(255,255,255,0.06)","padding":"4px 10px",
             "borderRadius":"6px","border":f"1px solid {C['hdr_border']}","alignSelf":"flex-start",
@@ -1184,12 +1272,72 @@ app.layout = html.Div(
                               "padding":"12px 16px"}),
 
                 ])]),
+
+        dcc.Tab(label="🥇  Golden Batch Finder", value="golden",
+                style=TAB_STYLE, selected_style=TAB_SELECTED,
+                children=[html.Div(style={"marginTop":"16px"}, children=[
+
+                    html.Div([
+                        html.H3("🥇 What is the Golden Batch Finder?",
+                                style={"margin":"0 0 8px 0","fontSize":"15px","color":"#D97706"}),
+                        html.P(
+                            "Automatically identifies your top-performing batches (by Cpk) and extracts "
+                            "the exact conditions that made them succeed — so every factory can replicate "
+                            "those settings. This is the same approach Vegam used for HUL’s Golden Batch project.",
+                            style={"margin":0,"color":C["muted"],"fontSize":"13px","lineHeight":"1.7"}),
+                    ], style={**CARD,"background":"#FFFBEB","border":f"1px solid {C['a4']}"}),
+
+                    # Threshold slider
+                    html.Div([
+                        html.Label("🎯 Top % of batches to define as Golden:",
+                                   style={"fontWeight":600,"fontSize":"14px","color":C["text"],
+                                          "marginBottom":"12px","display":"block"}),
+                        dcc.Slider(id="golden-threshold", min=5, max=30, step=5, value=15,
+                                   marks={5:"Top 5%",10:"Top 10%",15:"Top 15%",
+                                          20:"Top 20%",25:"Top 25%",30:"Top 30%"},
+                                   tooltip={"placement":"bottom","always_visible":False}),
+                        html.Div(id="golden-count-label",
+                                 style={"marginTop":"10px","fontSize":"13px","color":C["muted"]}),
+                    ], style={**CARD,"paddingBottom":"28px"}),
+
+                    # Golden range summary cards
+                    html.Div(id="golden-range-cards",
+                             style={"display":"flex","gap":"12px","flexWrap":"wrap","marginBottom":"16px"}),
+
+                    # Side by side: golden vs failing comparison chart + factory breakdown
+                    html.Div([
+                        html.Div(dcc.Graph(id="golden-compare-chart"), style={**CARD,"flex":1}),
+                        html.Div(dcc.Graph(id="golden-factory-chart"), style={**CARD,"flex":1}),
+                    ], style={"display":"flex","gap":"16px"}),
+
+                    # Golden batches table
+                    html.Div([
+                        html.H3(id="golden-table-title",
+                                style={"margin":"0 0 8px 0","fontSize":"15px","color":"#D97706"}),
+                        html.P("These are your benchmark batches. Study their conditions and replicate them.",
+                               style={"margin":"0 0 12px 0","color":C["muted"],"fontSize":"12px"}),
+                        dash_table.DataTable(
+                            id="golden-table", columns=[],
+                            style_table={"overflowX":"auto"},
+                            style_cell={"background":C["card"],"color":C["text"],
+                                        "border":f"1px solid {C['border']}",
+                                        "fontSize":"12px","padding":"6px 10px"},
+                            style_header={"background":"#FEF3C7","fontWeight":700,"color":"#92400E"},
+                            style_data_conditional=[
+                                {"if":{"filter_query":"{Avg Cpk} >= 1.33"},"color":C["a2"],"fontWeight":600},
+                            ],
+                            page_size=15, sort_action="native",
+                        ),
+                    ], style=CARD),
+
+                ])]),
     ],),
 
     # hidden store for parsed data
     dcc.Store(id="store-batch"),
     dcc.Store(id="store-proc"),
     dcc.Store(id="store-weeks"),
+    dcc.Store(id="store-golden-pct", data=15),
 
     html.P("Upload your Excel file to begin · PC BG Quality Dashboard",
            style={"color":C["muted"],"fontSize":"11px","textAlign":"center","marginTop":"8px"}),
@@ -1333,6 +1481,7 @@ def update_kpis(batch_json, f, w):
         return [html.P("⬆️ Upload an Excel file to see KPIs",
                        style={"color":C["muted"],"margin":"10px 0"})]
     batch = pd.read_json(io.StringIO(batch_json), orient="split")
+    if "Week" in batch.columns: batch["Week"] = batch["Week"].astype(str)
     d = filter_data(batch, f, w)
     total    = len(d)
     passing  = int((d["Avg Cpk"]  >= 1.33).sum()) if "Avg Cpk"  in d.columns else 0
@@ -1369,6 +1518,7 @@ def update_batch(batch_json, f, w):
         return (EMPTY_FIG,EMPTY_FIG,EMPTY_FIG,EMPTY_FIG,
                 EMPTY_FIG,EMPTY_FIG,[], empty_cols, [], [])
     batch = pd.read_json(io.StringIO(batch_json), orient="split")
+    if "Week" in batch.columns: batch["Week"] = batch["Week"].astype(str)
     d = filter_data(batch, f, w)
     avail = [c for c in BATCH_COLS if c in d.columns]
     rows  = d[avail].dropna(subset=["Date Range"]).to_dict("records")
@@ -1391,6 +1541,7 @@ def batch_detail(click_data, batch_json, f, w):
     if not click_data or not batch_json:
         return hidden,"",[], []
     batch = pd.read_json(io.StringIO(batch_json), orient="split")
+    if "Week" in batch.columns: batch["Week"] = batch["Week"].astype(str)
     pt  = click_data["points"][0]
     sf  = pt["customdata"][0]
     sp  = pt["customdata"][1]
@@ -1468,6 +1619,7 @@ def update_eda(batch_json, f, w):
     if not batch_json:
         return tuple([EMPTY_FIG]*9)
     batch = pd.read_json(io.StringIO(batch_json), orient="split")
+    if "Week" in batch.columns: batch["Week"] = batch["Week"].astype(str)
     return (fig_pass_fail_pie(batch,f,w),      fig_missing_values(batch,f,w),
             fig_corr_heatmap(batch,f,w),        fig_cpk_distribution(batch,f,w),
             fig_pass_fail_by_factory(batch,f,w),fig_boxplot_factory(batch,f,w),
@@ -1491,6 +1643,7 @@ def update_rootcause(batch_json, f, w):
         return EMPTY_FIG, empty_insight, EMPTY_FIG
 
     batch = pd.read_json(io.StringIO(batch_json), orient="split")
+    if "Week" in batch.columns: batch["Week"] = batch["Week"].astype(str)
 
     # Feature importance chart (trains on filtered data so filters are meaningful)
     fig_imp, acc, n = fig_rf_importance(batch, f, w)
@@ -1516,6 +1669,119 @@ def update_rootcause(batch_json, f, w):
         ])
 
     return fig_imp, insight_children, fig_fact
+
+
+# ── CALLBACK 7 — Golden Batch Tab ─────────────────────────────────────────────
+
+@app.callback(
+    Output("golden-count-label",   "children"),
+    Output("golden-range-cards",   "children"),
+    Output("golden-compare-chart", "figure"),
+    Output("golden-factory-chart", "figure"),
+    Output("golden-table-title",   "children"),
+    Output("golden-table",         "columns"),
+    Output("golden-table",         "data"),
+    Input("store-batch",       "data"),
+    Input("factory-filter",    "value"),
+    Input("week-filter",       "value"),
+    Input("store-golden-pct",  "data"),
+    Input("tabs",              "value"),
+)
+def update_golden(batch_json, f, w, pct, active_tab):
+    empty = ("Upload a file to see Golden Batch analysis.",
+             [], EMPTY_FIG, EMPTY_FIG, "🥇 Golden Batches", [], [])
+    if not batch_json:
+        return empty
+
+    try:
+        batch = pd.read_json(io.StringIO(batch_json), orient="split")
+        if "Week" in batch.columns:
+            batch["Week"] = batch["Week"].astype(str)
+        pct = pct or 15
+
+        golden, failing, thresh = get_golden_batches(batch, f, w, pct)
+
+        if golden.empty:
+            return ("No data for selected filters — try All Weeks / All Factories.",
+                    [], EMPTY_FIG, EMPTY_FIG, "🥇 Golden Batches", [], [])
+
+        total_filtered = len(filter_data(batch, f, w).dropna(subset=["Avg Cpk"]))
+        count_label = (f"Showing top {pct}% of batches by Avg Cpk — "
+                       f"{len(golden)} golden batches out of {total_filtered} total "
+                       f"(Cpk ≥ {thresh})")
+
+        # Range summary cards
+        cards = []
+        for label, col, unit, color in [
+            ("Avg Cpk Range",         "Avg Cpk",          "",   "#D97706"),
+            ("Avg Cp Range",          "Avg Cp",            "",   C["a1"]),
+            ("Dosing Accuracy Range", "Dosing Accuracy %", "%",  C["a2"]),
+        ]:
+            if col in golden.columns:
+                cards.append(golden_range_card(
+                    label,
+                    golden[col],
+                    failing[col] if col in failing.columns else pd.Series(),
+                    unit, color
+                ))
+
+        if "Factory" in golden.columns:
+            top_factory = golden["Factory"].value_counts().index[0]
+            top_count   = golden["Factory"].value_counts().iloc[0]
+            cards.append(html.Div([
+                html.Div(style={"height":"3px","background":C["a2"],
+                                "borderRadius":"3px","marginBottom":"10px"}),
+                html.P("Top Golden Factory", style={"color":C["muted"],"fontSize":"11px",
+                        "margin":"0 0 4px 0","textTransform":"uppercase",
+                        "letterSpacing":"1px","fontWeight":600}),
+                html.H3(top_factory, style={"color":C["a2"],"margin":"0 0 4px 0",
+                        "fontSize":"18px","fontWeight":800}),
+                html.P(f"{top_count} golden batches",
+                       style={"color":C["muted"],"fontSize":"11px","margin":0}),
+            ], style={**KPI, "borderLeft":f"3px solid {C['a2']}"}))
+
+        col_p = "Universal_Parameter'26"
+        if col_p in golden.columns:
+            top_param = golden[col_p].value_counts().index[0]
+            top_p_cnt = golden[col_p].value_counts().iloc[0]
+            cards.append(html.Div([
+                html.Div(style={"height":"3px","background":C["a1"],
+                                "borderRadius":"3px","marginBottom":"10px"}),
+                html.P("Top Golden Parameter", style={"color":C["muted"],"fontSize":"11px",
+                        "margin":"0 0 4px 0","textTransform":"uppercase",
+                        "letterSpacing":"1px","fontWeight":600}),
+                html.H3(top_param, style={"color":C["a1"],"margin":"0 0 4px 0",
+                        "fontSize":"18px","fontWeight":800}),
+                html.P(f"{top_p_cnt} golden batches",
+                       style={"color":C["muted"],"fontSize":"11px","margin":0}),
+            ], style={**KPI, "borderLeft":f"3px solid {C['a1']}"}))
+
+        fig_compare = fig_golden_compare(golden, failing)
+        fig_factory = fig_golden_factory(golden, batch, f, w)
+
+        avail = [c for c in GOLDEN_COLS if c in golden.columns]
+        golden_sorted = golden[avail].sort_values("Avg Cpk", ascending=False)
+        table_title = f"🥇 Golden Batches — Top {pct}%  ({len(golden)} batches, Avg Cpk ≥ {thresh})"
+        cols    = [{"name": c, "id": c} for c in avail]
+        records = golden_sorted.round(3).to_dict("records")
+
+        return (count_label, cards, fig_compare, fig_factory, table_title, cols, records)
+
+    except Exception as e:
+        import traceback
+        print(traceback.format_exc())
+        return (f"⚠️ Error: {str(e)}", [], EMPTY_FIG, EMPTY_FIG,
+                "🥇 Golden Batches — Error (check terminal)", [], [])
+
+
+# ── CALLBACK 8 — Sync slider → store (so golden callback always has a value) ──
+@app.callback(
+    Output("store-golden-pct", "data"),
+    Input("golden-threshold",  "value"),
+    prevent_initial_call=True,
+)
+def sync_golden_pct(val):
+    return val or 15
 
 
 # ── RUN ───────────────────────────────────────────────────────────────────────
